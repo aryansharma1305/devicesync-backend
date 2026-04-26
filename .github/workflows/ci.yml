@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "dev"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  backend:
+    name: Go backend tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: devicesync_user
+          POSTGRES_PASSWORD: devicesync_pass
+          POSTGRES_DB: devicesync
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgres://devicesync_user:devicesync_pass@localhost:5432/devicesync?sslmode=disable
+      REDIS_URL: redis://localhost:6379
+      ML_SERVICE_URL: http://localhost:8001
+      JWT_SECRET: ci-test-secret-do-not-use-in-prod
+      PORT: 8080
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install golang-migrate
+        run: |
+          curl -L https://github.com/golang-migrate/migrate/releases/download/v4.17.1/migrate.linux-amd64.tar.gz | tar xvz
+          sudo mv migrate /usr/local/bin/migrate
+
+      - name: Run migrations
+        run: migrate -path migrations -database "$DATABASE_URL" up
+
+      - name: Run Go tests
+        run: go test ./... -v -count=1
+
+  ml:
+    name: Python ML tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: devicesync_user
+          POSTGRES_PASSWORD: devicesync_pass
+          POSTGRES_DB: devicesync
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgres://devicesync_user:devicesync_pass@localhost:5432/devicesync?sslmode=disable
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install migrate and run migrations
+        run: |
+          curl -L https://github.com/golang-migrate/migrate/releases/download/v4.17.1/migrate.linux-amd64.tar.gz | tar xvz
+          sudo mv migrate /usr/local/bin/migrate
+          migrate -path migrations -database "$DATABASE_URL" up
+
+      - name: Install Python dependencies
+        run: |
+          cd ml
+          pip install -r requirements.txt
+          pip install pytest
+
+      - name: Run ML tests
+        run: |
+          cd ml
+          pytest -v
+
+  agent:
+    name: Go agent tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+
+      - name: Run agent tests
+        run: |
+          cd agent
+          go test ./... -v -count=1
+        env:
+          CI: "true"
